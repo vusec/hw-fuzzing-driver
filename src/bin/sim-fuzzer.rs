@@ -54,7 +54,7 @@ use riscv_mutator::{
     monitor::HWFuzzMonitor,
     mutator::{RiscvScheduledMutator, all_riscv_mutations},
     program_input::ProgramInput,
-    saving_executor::SavingExecutor,
+    saving_executor::{OutcomeCheck, SavingExecutor, FUZZING_OUTCOME_FILE_VAR},
 };
 
 use log::{LevelFilter, Metadata, Record};
@@ -94,7 +94,8 @@ struct Args {
     input: Option<String>,
     #[arg(short, long, default_value = "out")]
     out: String,
-    #[arg(short, long, default_value_t = 60000)]
+    /// Wall-clock safety net per run, in ms. Only meant to catch a hung simulator.
+    #[arg(short, long, default_value_t = 120000)]
     timeout: u64,
     #[arg(short, long, default_value = "all")]
     cores: String,
@@ -274,6 +275,13 @@ fn fuzz(
             .to_owned(),
     );
 
+    // Runs that end in neither a clean exit nor a finding (see OutcomeCheck).
+    let outcome_dir = out_dir.join("outcome");
+    let sim_errors_dir = out_dir.join("sim_errors");
+    let sim_errors_log = out_dir.join("sim_errors.log");
+    std::fs::create_dir_all(&outcome_dir).expect("Failed to create 'outcome' directory.");
+    std::fs::create_dir_all(&sim_errors_dir).expect("Failed to create 'sim_errors' directory.");
+
     let shmem_provider = UnixShMemProvider::new().expect("Failed to init shared memory");
     let mut shmem_provider_client = shmem_provider.clone();
 
@@ -348,6 +356,10 @@ fn fuzz(
             // A fuzzer with feedbacks and a corpus scheduler
             let mut fuzzer = StdFuzzer::new(scheduler, feedback, objective);
 
+            // The simulator reports how each run ended here; set before it starts.
+            let outcome_file = outcome_dir.join(format!("{}", core_id.0));
+            std::env::set_var(FUZZING_OUTCOME_FILE_VAR, outcome_file.as_os_str());
+
             let forkserver = ForkserverExecutor::builder()
                 .program(executable.clone())
                 .debug_child(debug_child)
@@ -360,7 +372,17 @@ fn fuzz(
 
             let inner_executor = TimeoutForkserverExecutor::with_signal(forkserver, timeout, signal)
                 .expect("Failed to create the executor.");
-            let mut executor = SavingExecutor::new(inner_executor, save_dir);
+            let mut executor = SavingExecutor::new(
+                inner_executor,
+                save_dir,
+                OutcomeCheck {
+                    outcome_file,
+                    error_log: sim_errors_log.clone(),
+                    error_dir: sim_errors_dir.clone(),
+                    core: core_id.0,
+                    exempt: None,
+                },
+            );
 
             if let Some(ref sd) = seed_dir {
                 state
@@ -379,6 +401,7 @@ fn fuzz(
                     ],
                 );
                 let init = ProgramInput::new([nop].to_vec());
+                executor.exempt_from_outcome_check(&init);
                 fuzzer
                     .add_input(&mut state, &mut executor, &mut mgr, init)
                     .expect("Failed to load initial NOP input");

@@ -60,6 +60,19 @@ inline std::string getFuzzingSavePath(std::string reason, std::string pathToTest
 }
 
 
+/// The fuzzer accepts two ways for a run to end: reportCleanRun() then a normal
+/// exit, or reportFuzzingIssue(). Each leaves one line in $FUZZING_OUTCOME_FILE.
+/// A run that leaves none (a crash, an assert, a sanitizer error) is logged by
+/// the fuzzer as a simulator error.
+__attribute__((no_sanitize("memory", "dataflow")))
+inline void writeRunOutcome(const std::string &outcome) {
+    if (const char *path = std::getenv("FUZZING_OUTCOME_FILE"))
+        std::ofstream(path, std::ios::trunc) << outcome << "\n";
+}
+
+/// Call right before the simulator exits without a finding.
+inline void reportCleanRun() { writeRunOutcome("clean"); }
+
 /// Saves the given test case and annotates it with the given reason string
 /// that will be displayed in the fuzzing interface.
 /// @param reason A string that will be displayed in the fuzzing interface.
@@ -79,6 +92,7 @@ inline void reportFuzzingIssue(std::string reason, std::string pathToTestCase) {
     }
 
     std::string savedFileName = getFuzzingSavePath(reason, pathToTestCase);
+    writeRunOutcome("finding " + reason);
 
     // Copy the original test case to the cause dir.
     // This should probably move the file instead, but there is little
