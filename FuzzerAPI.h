@@ -60,10 +60,10 @@ inline std::string getFuzzingSavePath(std::string reason, std::string pathToTest
 }
 
 
-/// The fuzzer accepts two ways for a run to end: reportCleanRun() then a normal
-/// exit, or reportFuzzingIssue(). Each leaves one line in $FUZZING_OUTCOME_FILE.
-/// A run that leaves none (a crash, an assert, a sanitizer error) is logged by
-/// the fuzzer as a simulator error.
+/// The fuzzer accepts three ways for a run to end: reportCleanRun() or
+/// reportDiscardedRun() then a normal exit, or reportFuzzingIssue(). Each leaves
+/// one line in $FUZZING_OUTCOME_FILE. A run that leaves none (a crash, an assert,
+/// a sanitizer error) is logged by the fuzzer as a simulator error.
 __attribute__((no_sanitize("memory", "dataflow")))
 inline void writeRunOutcome(const std::string &outcome) {
     if (const char *path = std::getenv("FUZZING_OUTCOME_FILE"))
@@ -72,6 +72,10 @@ inline void writeRunOutcome(const std::string &outcome) {
 
 /// Call right before the simulator exits without a finding.
 inline void reportCleanRun() { writeRunOutcome("clean"); }
+
+/// Call right before the simulator exits because the architectural simulator
+/// discarded the program. The fuzzer counts these runs.
+inline void reportDiscardedRun() { writeRunOutcome("discarded"); }
 
 /// Saves the given test case and annotates it with the given reason string
 /// that will be displayed in the fuzzing interface.

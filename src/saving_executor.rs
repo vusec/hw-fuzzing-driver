@@ -15,9 +15,10 @@ use libafl::{
 /// The simulator writes how each run ended to this file (see FuzzerAPI.h).
 pub const FUZZING_OUTCOME_FILE_VAR: &str = "FUZZING_OUTCOME_FILE";
 
-/// A run may end in two ways only: a clean exit, or a finding with a cause.
-/// Anything else is a simulator error: it is logged, its input is kept, and
-/// the experiment report shows the count.
+/// A run may end in three ways only: a clean exit, a program the architectural
+/// simulator discarded, or a finding with a cause. Discarded programs are
+/// counted. Anything else is a simulator error: it is logged, its input is
+/// kept, and the experiment report shows the count.
 pub struct OutcomeCheck {
     /// Written by the simulator, one per fuzzer process.
     pub outcome_file: PathBuf,
@@ -25,6 +26,8 @@ pub struct OutcomeCheck {
     pub error_log: PathBuf,
     /// Inputs of the runs that ended in a simulator error.
     pub error_dir: PathBuf,
+    /// One line per discarded program, shared by all fuzzer processes.
+    pub discarded_log: PathBuf,
     pub core: usize,
     /// Name of the fuzzer's start-up placeholder input, which is not checked:
     /// it is not a program the simulator has to accept (in ELF mode it is not an ELF).
@@ -32,12 +35,16 @@ pub struct OutcomeCheck {
 }
 
 impl OutcomeCheck {
+    /// The line the simulator left for the last run, if any.
+    fn outcome(&self) -> Option<String> {
+        let outcome = fs::read_to_string(&self.outcome_file).ok()?;
+        Some(outcome.trim().to_owned())
+    }
+
     /// None if the run ended properly, else what went wrong.
-    fn error_of(&self, exit_kind: &ExitKind) -> Option<&'static str> {
-        let outcome = fs::read_to_string(&self.outcome_file).ok();
-        let outcome = outcome.as_deref().map(str::trim);
+    fn error_of(exit_kind: &ExitKind, outcome: Option<&str>) -> Option<&'static str> {
         match (exit_kind, outcome) {
-            (ExitKind::Ok, Some("clean")) => None,
+            (ExitKind::Ok, Some("clean" | "discarded")) => None,
             (ExitKind::Crash, Some(o)) if o.starts_with("finding ") => None,
             (ExitKind::Timeout, _) => Some("timeout"),
             (ExitKind::Ok, None) => Some("exit-without-outcome"),
@@ -49,18 +56,26 @@ impl OutcomeCheck {
     fn record<I: Input>(&self, error: &str, input: &I, counter: usize) {
         let name = format!("{}-{}", self.core, counter);
         let _ = input.to_file(self.error_dir.join(&name));
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let line = format!("{secs} core={} error={error} input={name}\n", self.core);
+        let line = format!("{} core={} error={error} input={name}\n", now_secs(), self.core);
         eprint!("[simulator error] {line}");
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.error_log)
-        {
-            let _ = f.write_all(line.as_bytes());
-        }
+        append_line(&self.error_log, &line);
+    }
+
+    /// The input is not kept: a discard is not an error.
+    fn record_discarded(&self) {
+        append_line(&self.discarded_log, &format!("{} core={}\n", now_secs(), self.core));
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn append_line(log: &PathBuf, line: &str) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log) {
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
@@ -147,7 +162,11 @@ where
         if exempt {
             return Ok(exit_kind);
         }
-        if let Some(error) = self.outcome_check.error_of(&exit_kind) {
+        let outcome = self.outcome_check.outcome();
+        if matches!(exit_kind, ExitKind::Ok) && outcome.as_deref() == Some("discarded") {
+            self.outcome_check.record_discarded();
+        }
+        if let Some(error) = OutcomeCheck::error_of(&exit_kind, outcome.as_deref()) {
             self.outcome_check.record(error, input, self.counter);
         }
         Ok(exit_kind)

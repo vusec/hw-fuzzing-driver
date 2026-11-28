@@ -275,10 +275,11 @@ fn fuzz(
             .to_owned(),
     );
 
-    // Runs that end in neither a clean exit nor a finding (see OutcomeCheck).
+    // Runs that end in a discard, and runs that end in none of the proper ways (see OutcomeCheck).
     let outcome_dir = out_dir.join("outcome");
     let sim_errors_dir = out_dir.join("sim_errors");
     let sim_errors_log = out_dir.join("sim_errors.log");
+    let discarded_log = out_dir.join("discarded.log");
     std::fs::create_dir_all(&outcome_dir).expect("Failed to create 'outcome' directory.");
     std::fs::create_dir_all(&sim_errors_dir).expect("Failed to create 'sim_errors' directory.");
 
@@ -379,6 +380,7 @@ fn fuzz(
                     outcome_file,
                     error_log: sim_errors_log.clone(),
                     error_dir: sim_errors_dir.clone(),
+                    discarded_log: discarded_log.clone(),
                     core: core_id.0,
                     exempt: None,
                 },
